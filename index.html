@@ -576,10 +576,10 @@ function startRondin(rutaId) {
   saveActive(); DB.set(rpath(S.active), S.active).catch(() => {}); const pend = S.pending; S.pending = null; S.view = pend ? 'punto' : 'round'; render(); wake();
   if (pend) handleScan(pend.pid, pend.k);
 }
-function handleScan(pid, k, manual = false, motivo = '') {
+function handleScan(pid, k) {
   const p = S.puntos[pid];
   if (!p) { toast(`Etiqueta no válida: el punto ${pid} no existe en esta plataforma`, 'bad'); return; }
-  if (!manual && p.token !== k) { toast(`Etiqueta no válida: la clave de ${pid} no coincide. Vuelve a grabarla con la URL actual`, 'bad'); return; }
+  if (p.token !== k) { toast(`Etiqueta no válida: la clave de ${pid} no coincide. Vuelve a grabarla con la URL actual`, 'bad'); return; }
   if (!S.user) { S.pending = { pid, k }; return; }
   if (!S.active) { S.pending = { pid, k }; S.view = 'punto'; render(); return; }
   const ron = S.active; ron.lecturas = ron.lecturas || {};
@@ -590,9 +590,8 @@ function handleScan(pid, k, manual = false, motivo = '') {
     if (!enRuta) warn = 'Este punto no pertenece a la ruta de este rondín.';
     else if (fuera) warn = `Este no es el siguiente punto esperado. Siguiente: <b>${esc(ron.nombres[next] || '')}</b>. Puedes continuar.`;
     const lec = { ts:Date.now(), estado:'ok', fuera:!!fuera };
-    if (manual) { lec.manual = true; lec.comentario = 'Registro manual: ' + motivo; }
     ron.lecturas[pid] = lec; persist(pid);
-    navigator.vibrate && navigator.vibrate(manual ? 60 : 140);
+    navigator.vibrate && navigator.vibrate(140);
   } else toast('Este punto ya estaba registrado');
   S.gmap = false; S.sheet = { pid, mode:'conf', warn, auto:!warn && S.view !== 'punto' };
   render(); clearTimeout(S.tm);
@@ -796,7 +795,7 @@ function vPunto() {
 function vRound() {
   const ron = S.active, st = stats(ron), L = ron.lecturas || {}, next = nextPending(ron), esp = arr(ron.esperados);
   const extra = Object.keys(L).filter(p => !esp.includes(p));
-  const stop = (p, cls, mark, l, act) => `<div class="stop ${cls}" ${act ? `data-act="manual" data-pid="${p}" tabindex="0"` : ''}><div class="dot">${mark}</div><div class="nm">${esc(ron.nombres[p] || p)}${l && l.fuera ? '<span class="fx">⚠ fuera de secuencia</span>' : ''}${l && l.manual ? '<span class="fx">manual</span>' : ''}</div><div class="tm">${l ? hhmm(l.ts) : ''}</div></div>`;
+  const stop = (p, cls, mark, l, act) => `<div class="stop ${cls}"><div class="dot">${mark}</div><div class="nm">${esc(ron.nombres[p] || p)}${l && l.fuera ? '<span class="fx">⚠ fuera de secuencia</span>' : ''}</div><div class="tm">${l ? hhmm(l.ts) : ''}</div></div>`;
   return `<div class="rh"><div class="row"><div><div class="sm" style="opacity:.85">${esc(ron.rutaNombre)}</div><div class="crono" id="crono">${dur(Date.now() - ron.inicio)}</div></div>
       <div style="text-align:right"><div style="font-size:22px;font-weight:700">${st.done} de ${st.total}</div><div class="sm" style="opacity:.85">puntos</div></div></div>
       <div class="bar"><i style="width:${st.pct}%"></i></div></div>
@@ -810,7 +809,7 @@ function vRound() {
       <div class="tl" style="margin-top:14px">
         ${esp.map(p => { const l = L[p]; return stop(p, l ? (l.estado === 'hallazgo' ? 'done hall' : 'done') : (p === next ? 'pend nx' : 'pend'), l ? (l.estado === 'hallazgo' ? '!' : '✓') : '', l, !l); }).join('')}
         ${extra.map(p => stop(p, 'done', '✓', L[p], false)).join('')}
-        <p class="sm mu" style="margin-top:14px">¿La etiqueta está dañada o no lee? Toca el punto para registrarlo manualmente.</p>
+        <p class="sm mu" style="margin-top:14px">Los puntos solo se registran leyendo su etiqueta NFC o su código QR. Si una etiqueta no lee, prueba con el QR de ese punto o avisa a tu supervisor; si no es posible, cierra el rondín como incompleto indicando el motivo.</p>
       </div></div>
     <div class="bottom"><button class="btn block ${next ? '' : 'ok'}" data-act="finish">Finalizar rondín</button></div>${sheetHtml()}${S.gmap ? gmapHtml() : ''}${S.qr ? qrHtml() : ''}`;
 }
@@ -890,20 +889,20 @@ function perfDe(rs) {
     hall, hallPorR:n ? Math.round(hall / n * 10) / 10 : null, sinEsc:cerr.reduce((s, r) => s + stats(r).faltan.length, 0),
     aTiempo:pc(slots.filter(m => Math.abs(m) <= 15).length, slots.length), retraso:slots.length ? Math.round(slots.reduce((s, m) => s + Math.max(0, m), 0) / slots.length) : null,
     durProm:comp.length ? Math.round(comp.reduce((s, r) => s + (r.fin - r.inicio), 0) / comp.length / 6e4) : null, enRango:pc(enRango, compDur.length),
-    fuera:lect.filter(l => l.fuera).length, manual:lect.filter(l => l.manual).length };
+    fuera:lect.filter(l => l.fuera).length };
 }
 function perfVigilantes(a, b) {
   const g = {}; inRangeR(a, b).forEach(r => { const x = g[r.nomina] = g[r.nomina] || { nomina:r.nomina, nombre:r.nombre, rs:[] }; x.rs.push(r); });
   return Object.values(g).map(x => ({ nomina:x.nomina, nombre:x.nombre, ...perfDe(x.rs) }));
 }
 const PCT_K = ['pComp', 'cump', 'aTiempo', 'enRango'];
-const SV_GRP = [['', 1], ['Rondines', 4], ['Calidad del recorrido', 4], ['Puntualidad y ritmo', 4], ['Control', 2]];
+const SV_GRP = [['', 1], ['Rondines', 4], ['Calidad del recorrido', 4], ['Puntualidad y ritmo', 4], ['Control', 1]];
 const SV_COLS = [
   { k:'nombre', t:'Vigilante', tip:'' },
   { k:'n', t:'Realizados', tip:'Rondines iniciados en el periodo' }, { k:'comp', t:'Completos', tip:'Rondines cerrados con todos los puntos' }, { k:'inc', t:'Incompletos', tip:'Rondines cerrados con puntos sin escanear' }, { k:'pComp', t:'% completos', tip:'Completos ÷ (completos + incompletos)' },
   { k:'cump', t:'Cumplimiento de puntos', tip:'Puntos escaneados ÷ puntos de la ruta (promedio de sus rondines)' }, { k:'hall', t:'Hallazgos', tip:'Hallazgos reportados' }, { k:'hallPorR', t:'Hallazgos por rondín', tip:'Hallazgos ÷ rondines realizados' }, { k:'sinEsc', t:'Puntos sin escanear', tip:'Suma de puntos no escaneados en rondines cerrados' },
   { k:'aTiempo', t:'Inicio a tiempo', tip:'Rondines iniciados dentro de ±15 min del horario programado más cercano' }, { k:'retraso', t:'Retraso prom. (min)', tip:'Promedio de minutos de retraso al iniciar; los adelantos cuentan 0' }, { k:'durProm', t:'Duración prom. (min)', tip:'Duración promedio de sus rondines completos' }, { k:'enRango', t:'Duración en rango', tip:'Completos con duración entre 90 % del mínimo y 110 % del máximo esperado de la ruta' },
-  { k:'fuera', t:'Fuera de secuencia', tip:'Puntos leídos fuera del orden esperado' }, { k:'manual', t:'Registros manuales', tip:'Puntos registrados sin leer la etiqueta' }];
+  { k:'fuera', t:'Fuera de secuencia', tip:'Puntos leídos fuera del orden esperado' }];
 const fmtSv = (k, v) => v == null ? '—' : PCT_K.includes(k) ? v + '%' : v;
 function svRows() {
   const f = S.f, { k, dir } = S.sv, rows = perfVigilantes(f.desde, f.hasta);
@@ -930,7 +929,7 @@ function detalleVigHtml(nom) {
     <div class="rtg" style="grid-template-columns:repeat(3,1fr)">${tile('Realizados', p.n)}${tile('Completos', p.comp)}${tile('Incompletos', p.inc)}${tile('Cumplimiento', fmtSv('cump', p.cump))}${tile('Inicio a tiempo', fmtSv('aTiempo', p.aTiempo))}${tile('Hallazgos', p.hall)}</div>
     <div class="grid2" style="margin:14px 0 0"><div><h2 style="margin-bottom:6px">Puntos que más omite</h2>${topOm.length ? topOm.map(([n, c]) => `<div class="kv2"><span>${esc(n)}</span><b>${c}</b></div>`).join('') : '<p class="mu sm">No ha dejado puntos sin escanear.</p>'}</div>
       <div><h2 style="margin-bottom:6px">Hallazgos por tipo</h2>${Object.keys(tipos).length ? Object.entries(tipos).map(([k, c]) => `<div class="kv2"><span>${esc(TIPOS[k] || k)}</span><b>${c}</b></div>`).join('') : '<p class="mu sm">Sin hallazgos en el periodo.</p>'}
-        <p class="sm mu" style="margin-top:10px">Retraso promedio al iniciar: <b>${p.retraso == null ? '—' : p.retraso + ' min'}</b> · duración promedio: <b>${p.durProm == null ? '—' : p.durProm + ' min'}</b> · fuera de secuencia: <b>${p.fuera}</b> · registros manuales: <b>${p.manual}</b></p></div></div>
+        <p class="sm mu" style="margin-top:10px">Retraso promedio al iniciar: <b>${p.retraso == null ? '—' : p.retraso + ' min'}</b> · duración promedio: <b>${p.durProm == null ? '—' : p.durProm + ' min'}</b> · fuera de secuencia: <b>${p.fuera}</b></p></div></div>
     <h2 style="margin:14px 0 6px">Rondines del periodo</h2>
     <div class="tw" style="max-height:34vh;overflow:auto"><table><thead><tr><th>Fecha</th><th>Ruta</th><th>Inicio</th><th>Duración</th><th>Puntos</th><th>Hallazgos</th><th>Estado</th></tr></thead><tbody>
     ${rs.map(r => { const s = stats(r); return `<tr class="clk" data-act="detail" data-f="${r.fecha}" data-id="${r.id}"><td>${r.fecha}</td><td>${esc(r.rutaNombre)}</td><td>${hhmm(r.inicio)}</td><td>${dur(s.ms)}</td><td>${s.done}/${s.total}</td><td>${s.hall || ''}</td><td><span class="pill ${pillCls(r.estado)}">${ESTADOS[r.estado]}</span>${r.motivo ? `<div class="sm mu">${esc(r.motivo.tipo)}</div>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
@@ -967,7 +966,7 @@ function tResumen() {
     <div class="row between" style="margin-bottom:8px"><h2>Desempeño por vigilante</h2><button class="btn sm sec" data-act="svExport" style="flex:none">Exportar a Excel</button></div>
     <p class="sm mu" style="margin-bottom:8px">Toca un encabezado para ordenar y un vigilante para ver su detalle.</p>
     <div id="svBox">${tDesempeno()}</div>
-    <p class="note"><b>Nota metodológica.</b> Fuente: registros de la app de rondines iniciados en el periodo${f.ruta && S.rutas[f.ruta] ? ' y en la ruta «' + esc(S.rutas[f.ruta].nombre) + '»' : ''}. Cumplimiento = puntos escaneados ÷ puntos de la ruta, promedio de los rondines. % completos = completos ÷ (completos + incompletos); los rondines en curso no cuentan. Inicio a tiempo: iniciado dentro de ±15 min del horario programado más cercano de su ruta (solo si hay un horario a menos de 2 h); el retraso promedio cuenta los adelantos como 0. Duración en rango: rondines completos con duración entre 90 % del mínimo y 110 % del máximo esperado de la ruta. Fuera de secuencia y registros manuales son conteos de lecturas. Los KPI se comparan contra los ${n} días inmediatamente anteriores (${pv} a ${pe}). Para comparar vigilantes de forma justa conviene filtrar por una misma ruta, porque cada ruta tiene distinto número de puntos y duración.</p>`;
+    <p class="note"><b>Nota metodológica.</b> Fuente: registros de la app de rondines iniciados en el periodo${f.ruta && S.rutas[f.ruta] ? ' y en la ruta «' + esc(S.rutas[f.ruta].nombre) + '»' : ''}. Cumplimiento = puntos escaneados ÷ puntos de la ruta, promedio de los rondines. % completos = completos ÷ (completos + incompletos); los rondines en curso no cuentan. Inicio a tiempo: iniciado dentro de ±15 min del horario programado más cercano de su ruta (solo si hay un horario a menos de 2 h); el retraso promedio cuenta los adelantos como 0. Duración en rango: rondines completos con duración entre 90 % del mínimo y 110 % del máximo esperado de la ruta. Fuera de secuencia es un conteo de lecturas. Los KPI se comparan contra los ${n} días inmediatamente anteriores (${pv} a ${pe}). Para comparar vigilantes de forma justa conviene filtrar por una misma ruta, porque cada ruta tiene distinto número de puntos y duración.</p>`;
 }
 function tRondines() {
   const list = filtered();
@@ -1547,10 +1546,6 @@ const ACT = {
     const pid = S.sheet.pid, l = S.active.lecturas[pid];
     l.estado = 'hallazgo'; l.tipo = tp; l.comentario = c; l.tsHallazgo = Date.now(); persist(pid);
     S.sheet.mode = 'conf'; S.sheet.auto = false; render(); toast('Hallazgo guardado');
-  },
-  async manual(t) {
-    const pid = t.dataset.pid, m = await askText('Registro manual: ' + (S.active.nombres[pid] || pid), 'Motivo (etiqueta dañada, no lee…)', 'Registrar punto');
-    if (m) handleScan(pid, '', true, m);
   },
   async finish() {
     const ron = S.active, st = stats(ron);
