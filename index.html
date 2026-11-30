@@ -206,6 +206,14 @@ tr.clk:hover td{background:var(--azl)}
 .rtv{font-size:28px;font-weight:700;color:var(--az);line-height:1.1;font-variant-numeric:tabular-nums}
 .rtl{font-size:12px;color:var(--mu);font-weight:600;margin-top:2px}
 .okline{background:#dcfce7;color:var(--ok);border-radius:10px;padding:8px 12px;font-size:13px;font-weight:600;margin-bottom:10px}
+.sv th.g{text-align:center;border-left:1px solid rgba(255,255,255,.4)}
+.sv th[data-act]{cursor:pointer;white-space:normal;min-width:84px;vertical-align:bottom}
+.sv td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sv td:first-child,.sv th:first-child{position:sticky;left:0;z-index:1;min-width:190px}
+.sv td:first-child{background:#fff}
+.sv tr.clk:hover td:first-child{background:var(--azl)}
+.sv tr.tot td{background:var(--bg);font-weight:600;border-top:2px solid var(--az)}
+.sv .pg{margin-top:3px;min-width:60px}
 @media (max-width:980px){.mon{grid-template-columns:1fr}.maphost{height:62vh}}
 @media (max-width:520px){.two{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -325,7 +333,7 @@ const AUTH = DB.mode === 'firebase' ? firebase.auth() : null;
 /* ---------- Estado ---------- */
 const S = { view:'loading', user:null, puntos:{}, rutas:{}, usuarios:{}, cfg:{}, active:null, pending:null, sheet:null,
   rond:{}, tab:'monitor', ctab:'puntos', rid:null, draft:null, nfcOn:false, tm:null, lastClosed:null,
-  mon:{ mode:'vivo', sel:null, upto:null, place:null, areas:false, fit:true, timer:null }, mapVB:null, mapTheme:'oscuro', cons:{ areas:true, puntos:true, sel:null }, gmap:false, qr:false, unwatch:null, tick:null, watchDay:null,
+  mon:{ mode:'vivo', sel:null, upto:null, place:null, areas:false, fit:true, timer:null }, mapVB:null, mapTheme:'oscuro', cons:{ areas:true, puntos:true, sel:null }, sv:{ k:'n', dir:-1 }, gmap:false, qr:false, unwatch:null, tick:null, watchDay:null,
   f:{ desde:addDays(dstr(), -13), hasta:dstr(), ruta:'', vig:'', estado:'', tipo:'', aten:'abierto' } };
 
 /* ---------- Datos iniciales (de tu Excel: pestañas Mapeo, Secuencia y Frecuencia) ---------- */
@@ -843,7 +851,7 @@ function detailHtml(r) {
 
 /* ---------- Carga de rondines por rango ---------- */
 async function loadRange(a, b, force) {
-  const t = dstr(), ds = daysBetween(a, b).filter(d => force || d === t || !S.rond[d]);
+  const t = dstr(), ay = addDays(t, -1), ds = daysBetween(a, b).filter(d => force || d === t || d === ay || !S.rond[d]);
   const dia = d => (DB.mode === 'firebase' && S.user && S.user.rol !== 'supervisor') ? DB.getMine('/rondines/' + d, S.user.uid) : DB.get('/rondines/' + d);
   await Promise.all(ds.map(async d => { S.rond[d] = (await dia(d)) || {}; }));
 }
@@ -857,26 +865,82 @@ async function supLoad(force) {
 }
 
 /* ---------- Supervisión ---------- */
-function programados(a, b) {
-  const all = inRange(addDays(a, -1), addDays(b, 1)); if (!all.length) return [];
-  const first = all.reduce((m, r) => r.fecha < m ? r.fecha : m, '9999'), now = Date.now(), out = [];
-  daysBetween(a, b).forEach(d => {
-    if (d < first) return;
-    Object.values(S.rutas).forEach(r => {
-      if (!diasOf(r).includes(new Date(d + 'T12:00:00').getDay())) return;
-      hors(r).forEach(h => {
-        const [H, M] = h.split(':').map(Number), t = new Date(d + 'T00:00:00'); t.setHours(H, M, 0, 0);
-        if (t.getTime() + 60 * 6e4 > now) return;
-        out.push({ fecha:d, ruta:r.nombre, h, hecho:all.some(x => x.rutaId === r.id && Math.abs(x.inicio - t.getTime()) <= 60 * 6e4) });
-      });
-    });
-  });
-  return out;
-}
+const inRangeR = (a, b) => inRange(a, b).filter(r => !S.f.ruta || r.rutaId === S.f.ruta);
 function metrics(a, b) {
-  const list = inRange(a, b), n = list.length;
+  const list = inRangeR(a, b), n = list.length;
   return { n, pct:n ? Math.round(list.reduce((s, r) => s + stats(r).pct, 0) / n) : 0, hall:list.reduce((s, r) => s + stats(r).hall, 0),
-    inc:list.filter(r => r.estado === 'incompleto').length, omit:programados(a, b).filter(x => !x.hecho).length };
+    inc:list.filter(r => r.estado === 'incompleto').length };
+}
+
+/* ---------- Desempeño por vigilante ---------- */
+function slotCercano(r) { // minutos de diferencia entre el inicio y el horario programado más cercano de su ruta
+  const R = S.rutas[r.rutaId]; if (!R) return null; let best = null;
+  for (const off of [-1, 0, 1]) {
+    const d = addDays(r.fecha, off);
+    hors(R).forEach(hr => { const [H, M] = hr.split(':').map(Number), t = new Date(d + 'T00:00:00'); t.setHours(H, M, 0, 0); const diff = r.inicio - t.getTime(); if (best == null || Math.abs(diff) < Math.abs(best)) best = diff; });
+  }
+  return best != null && Math.abs(best) <= 120 * 6e4 ? best / 6e4 : null;
+}
+function perfDe(rs) {
+  const n = rs.length, st = rs.map(stats), comp = rs.filter(r => r.estado === 'completo'), inc = rs.filter(r => r.estado === 'incompleto'), cerr = rs.filter(r => r.estado !== 'en_curso');
+  const lect = rs.flatMap(r => Object.values(r.lecturas || {})), hall = lect.filter(l => l.estado === 'hallazgo').length;
+  const slots = rs.map(slotCercano).filter(m => m != null), pc = (a, b) => b ? Math.round(a / b * 100) : null;
+  const compDur = comp.filter(r => r.durMax && r.fin), enRango = compDur.filter(r => { const m = (r.fin - r.inicio) / 6e4; return m >= r.durMin * .9 && m <= r.durMax * 1.1; }).length;
+  return { n, comp:comp.length, inc:inc.length, pComp:pc(comp.length, cerr.length), cump:n ? Math.round(st.reduce((s, y) => s + y.pct, 0) / n) : null,
+    hall, hallPorR:n ? Math.round(hall / n * 10) / 10 : null, sinEsc:cerr.reduce((s, r) => s + stats(r).faltan.length, 0),
+    aTiempo:pc(slots.filter(m => Math.abs(m) <= 15).length, slots.length), retraso:slots.length ? Math.round(slots.reduce((s, m) => s + Math.max(0, m), 0) / slots.length) : null,
+    durProm:comp.length ? Math.round(comp.reduce((s, r) => s + (r.fin - r.inicio), 0) / comp.length / 6e4) : null, enRango:pc(enRango, compDur.length),
+    fuera:lect.filter(l => l.fuera).length, manual:lect.filter(l => l.manual).length };
+}
+function perfVigilantes(a, b) {
+  const g = {}; inRangeR(a, b).forEach(r => { const x = g[r.nomina] = g[r.nomina] || { nomina:r.nomina, nombre:r.nombre, rs:[] }; x.rs.push(r); });
+  return Object.values(g).map(x => ({ nomina:x.nomina, nombre:x.nombre, ...perfDe(x.rs) }));
+}
+const PCT_K = ['pComp', 'cump', 'aTiempo', 'enRango'];
+const SV_GRP = [['', 1], ['Rondines', 4], ['Calidad del recorrido', 4], ['Puntualidad y ritmo', 4], ['Control', 2]];
+const SV_COLS = [
+  { k:'nombre', t:'Vigilante', tip:'' },
+  { k:'n', t:'Realizados', tip:'Rondines iniciados en el periodo' }, { k:'comp', t:'Completos', tip:'Rondines cerrados con todos los puntos' }, { k:'inc', t:'Incompletos', tip:'Rondines cerrados con puntos sin escanear' }, { k:'pComp', t:'% completos', tip:'Completos ÷ (completos + incompletos)' },
+  { k:'cump', t:'Cumplimiento de puntos', tip:'Puntos escaneados ÷ puntos de la ruta (promedio de sus rondines)' }, { k:'hall', t:'Hallazgos', tip:'Hallazgos reportados' }, { k:'hallPorR', t:'Hallazgos por rondín', tip:'Hallazgos ÷ rondines realizados' }, { k:'sinEsc', t:'Puntos sin escanear', tip:'Suma de puntos no escaneados en rondines cerrados' },
+  { k:'aTiempo', t:'Inicio a tiempo', tip:'Rondines iniciados dentro de ±15 min del horario programado más cercano' }, { k:'retraso', t:'Retraso prom. (min)', tip:'Promedio de minutos de retraso al iniciar; los adelantos cuentan 0' }, { k:'durProm', t:'Duración prom. (min)', tip:'Duración promedio de sus rondines completos' }, { k:'enRango', t:'Duración en rango', tip:'Completos con duración entre 90 % del mínimo y 110 % del máximo esperado de la ruta' },
+  { k:'fuera', t:'Fuera de secuencia', tip:'Puntos leídos fuera del orden esperado' }, { k:'manual', t:'Registros manuales', tip:'Puntos registrados sin leer la etiqueta' }];
+const fmtSv = (k, v) => v == null ? '—' : PCT_K.includes(k) ? v + '%' : v;
+function svRows() {
+  const f = S.f, { k, dir } = S.sv, rows = perfVigilantes(f.desde, f.hasta);
+  return rows.sort((a, b) => { const x = a[k], y = b[k]; if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return k === 'nombre' ? dir * String(x).localeCompare(String(y), 'es') : dir * (x - y); });
+}
+function tDesempeno() {
+  const f = S.f, rows = svRows(), tot = perfDe(inRangeR(f.desde, f.hasta));
+  if (!rows.length) return '<div class="tw"><table><tbody><tr><td class="mu">Sin rondines en el periodo.</td></tr></tbody></table></div>';
+  const cell = (c, r) => c.k === 'nombre' ? `<td><b>${esc(titulo(r.nombre))}</b><div class="sm mu">Nómina ${esc(r.nomina)}</div></td>`
+    : c.k === 'cump' ? `<td class="n">${fmtSv('cump', r.cump)}<div class="pg"><i style="width:${r.cump || 0}%"></i></div></td>` : `<td class="n">${fmtSv(c.k, r[c.k])}</td>`;
+  return `<div class="tw"><table class="sv"><thead><tr><th></th>${SV_GRP.slice(1).map(([t, n]) => `<th colspan="${n}" class="g">${t}</th>`).join('')}</tr>
+    <tr>${SV_COLS.map(c => `<th data-act="svSort" data-k="${c.k}" title="${esc(c.tip)}">${c.t}${S.sv.k === c.k ? (S.sv.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr class="clk" data-act="svDetalle" data-n="${esc(r.nomina)}">${SV_COLS.map(c => cell(c, r)).join('')}</tr>`).join('')}
+    <tr class="tot"><td>Total / promedio</td>${SV_COLS.slice(1).map(c => `<td class="n">${fmtSv(c.k, tot[c.k])}</td>`).join('')}</tr></tbody></table></div>`;
+}
+function detalleVigHtml(nom) {
+  const f = S.f, rs = inRangeR(f.desde, f.hasta).filter(r => r.nomina === nom).sort((a, b) => b.inicio - a.inicio); if (!rs.length) return '<p class="mu">Sin rondines.</p>';
+  const p = perfDe(rs), om = {}, tipos = {};
+  rs.filter(r => r.estado !== 'en_curso').forEach(r => arr(r.esperados).forEach(pt => { if (!(r.lecturas || {})[pt]) { const n = (r.nombres || {})[pt] || pt; om[n] = (om[n] || 0) + 1; } }));
+  rs.forEach(r => Object.values(r.lecturas || {}).forEach(l => { if (l.estado === 'hallazgo') tipos[l.tipo] = (tipos[l.tipo] || 0) + 1; }));
+  const topOm = Object.entries(om).sort((a, b) => b[1] - a[1]).slice(0, 5), tile = (l, v) => `<div class="rt"><div class="rtv">${v}</div><div class="rtl">${l}</div></div>`;
+  return `<div class="row between" style="margin-top:0"><h2>${esc(titulo(rs[0].nombre))}</h2><button class="btn sm sec" data-act="closeModal" style="flex:none">Cerrar</button></div>
+    <p class="mu sm" style="margin:2px 0 12px">Nómina ${esc(nom)} · del ${f.desde} al ${f.hasta}${f.ruta && S.rutas[f.ruta] ? ' · ' + esc(S.rutas[f.ruta].nombre) : ''}</p>
+    <div class="rtg" style="grid-template-columns:repeat(3,1fr)">${tile('Realizados', p.n)}${tile('Completos', p.comp)}${tile('Incompletos', p.inc)}${tile('Cumplimiento', fmtSv('cump', p.cump))}${tile('Inicio a tiempo', fmtSv('aTiempo', p.aTiempo))}${tile('Hallazgos', p.hall)}</div>
+    <div class="grid2" style="margin:14px 0 0"><div><h2 style="margin-bottom:6px">Puntos que más omite</h2>${topOm.length ? topOm.map(([n, c]) => `<div class="kv2"><span>${esc(n)}</span><b>${c}</b></div>`).join('') : '<p class="mu sm">No ha dejado puntos sin escanear.</p>'}</div>
+      <div><h2 style="margin-bottom:6px">Hallazgos por tipo</h2>${Object.keys(tipos).length ? Object.entries(tipos).map(([k, c]) => `<div class="kv2"><span>${esc(TIPOS[k] || k)}</span><b>${c}</b></div>`).join('') : '<p class="mu sm">Sin hallazgos en el periodo.</p>'}
+        <p class="sm mu" style="margin-top:10px">Retraso promedio al iniciar: <b>${p.retraso == null ? '—' : p.retraso + ' min'}</b> · duración promedio: <b>${p.durProm == null ? '—' : p.durProm + ' min'}</b> · fuera de secuencia: <b>${p.fuera}</b> · registros manuales: <b>${p.manual}</b></p></div></div>
+    <h2 style="margin:14px 0 6px">Rondines del periodo</h2>
+    <div class="tw" style="max-height:34vh;overflow:auto"><table><thead><tr><th>Fecha</th><th>Ruta</th><th>Inicio</th><th>Duración</th><th>Puntos</th><th>Hallazgos</th><th>Estado</th></tr></thead><tbody>
+    ${rs.map(r => { const s = stats(r); return `<tr class="clk" data-act="detail" data-f="${r.fecha}" data-id="${r.id}"><td>${r.fecha}</td><td>${esc(r.rutaNombre)}</td><td>${hhmm(r.inicio)}</td><td>${dur(s.ms)}</td><td>${s.done}/${s.total}</td><td>${s.hall || ''}</td><td><span class="pill ${pillCls(r.estado)}">${ESTADOS[r.estado]}</span>${r.motivo ? `<div class="sm mu">${esc(r.motivo.tipo)}</div>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+function exportDesempeno() {
+  const rows = svRows(), tot = perfDe(inRangeR(S.f.desde, S.f.hasta));
+  const fila = (nm, no, r) => { const o = { Vigilante:nm, 'Nómina':no }; SV_COLS.slice(1).forEach(c => { o[c.t] = r[c.k] == null ? '' : r[c.k]; }); return o; };
+  const wb = XLSX.utils.book_new(), ws = XLSX.utils.json_to_sheet([...rows.map(r => fila(titulo(r.nombre), r.nomina, r)), fila('Total / promedio', '', tot)]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Desempeño');
+  XLSX.writeFile(wb, `Desempeno_vigilantes_${S.f.desde}_${S.f.hasta}.xlsx`);
 }
 function kpi(label, prev, cur, goodUp, unit = '') {
   const d = cur - prev, good = d === 0 ? null : (d > 0) === goodUp, cls = good == null ? 'neu' : good ? 'pos' : 'neg';
@@ -894,14 +958,16 @@ function filtered() {
 }
 function tResumen() {
   const f = S.f, n = daysBetween(f.desde, f.hasta).length, pv = addDays(f.desde, -n), pe = addDays(f.desde, -1);
-  const cur = metrics(f.desde, f.hasta), prev = metrics(pv, pe), om = programados(f.desde, f.hasta).filter(x => !x.hecho).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.h.localeCompare(a.h));
-  return `${filterBar()}
-    <div class="kpis">${kpi('Rondines realizados', prev.n, cur.n, true)}${kpi('Cumplimiento de puntos', prev.pct, cur.pct, true, '%')}${kpi('Rondines omitidos', prev.omit, cur.omit, false)}${kpi('Hallazgos reportados', prev.hall, cur.hall, false)}${kpi('Rondines incompletos', prev.inc, cur.inc, false)}</div>
+  const cur = metrics(f.desde, f.hasta), prev = metrics(pv, pe), nv = perfVigilantes(f.desde, f.hasta).length;
+  return `${filterBar(rutaSel())}
+    <div class="kpis">${kpi('Rondines realizados', prev.n, cur.n, true)}${kpi('Cumplimiento de puntos', prev.pct, cur.pct, true, '%')}${kpi('Hallazgos reportados', prev.hall, cur.hall, false)}${kpi('Rondines incompletos', prev.inc, cur.inc, false)}</div>
     <div class="grid2"><div class="card"><h2>Cumplimiento de puntos por día</h2><div class="chart"><canvas id="cLine"></canvas></div></div>
     <div class="card"><h2>Hallazgos por punto</h2><div class="chart"><canvas id="cBar"></canvas></div></div></div>
-    <h2 style="margin-bottom:8px">Rondines omitidos</h2>
-    <div class="tw"><table><thead><tr><th>Fecha</th><th>Ruta</th><th>Horario programado</th></tr></thead><tbody>${om.length ? om.slice(0, 25).map(x => `<tr><td>${x.fecha}</td><td>${esc(x.ruta)}</td><td>${x.h}</td></tr>`).join('') : '<tr><td colspan="3" class="mu">Sin rondines omitidos en el periodo.</td></tr>'}</tbody></table></div>
-    <p class="note"><b>Nota metodológica.</b> Fuente: registros de la app de rondines. Cumplimiento = puntos escaneados ÷ puntos de la ruta, promedio de los rondines del periodo. Rondín omitido: horario programado (rutas y horarios vigentes) sin un rondín de esa ruta iniciado dentro de ±60 min; solo se evalúa a partir del primer día con registros y cuando ya pasaron 60 min del horario. Comparativo contra los ${n} días inmediatamente anteriores (${pv} a ${pe}).</p>`;
+    <div class="card" style="margin-bottom:16px"><h2>Comparativo por vigilante</h2><p class="sm mu" style="margin:2px 0 8px">Rondines completos, incompletos y hallazgos del periodo (hasta 12 vigilantes con más rondines).</p><div class="chart" style="height:${Math.max(260, 42 * Math.min(12, nv) + 90)}px"><canvas id="cVig"></canvas></div></div>
+    <div class="row between" style="margin-bottom:8px"><h2>Desempeño por vigilante</h2><button class="btn sm sec" data-act="svExport" style="flex:none">Exportar a Excel</button></div>
+    <p class="sm mu" style="margin-bottom:8px">Toca un encabezado para ordenar y un vigilante para ver su detalle.</p>
+    <div id="svBox">${tDesempeno()}</div>
+    <p class="note"><b>Nota metodológica.</b> Fuente: registros de la app de rondines iniciados en el periodo${f.ruta && S.rutas[f.ruta] ? ' y en la ruta «' + esc(S.rutas[f.ruta].nombre) + '»' : ''}. Cumplimiento = puntos escaneados ÷ puntos de la ruta, promedio de los rondines. % completos = completos ÷ (completos + incompletos); los rondines en curso no cuentan. Inicio a tiempo: iniciado dentro de ±15 min del horario programado más cercano de su ruta (solo si hay un horario a menos de 2 h); el retraso promedio cuenta los adelantos como 0. Duración en rango: rondines completos con duración entre 90 % del mínimo y 110 % del máximo esperado de la ruta. Fuera de secuencia y registros manuales son conteos de lecturas. Los KPI se comparan contra los ${n} días inmediatamente anteriores (${pv} a ${pe}). Para comparar vigilantes de forma justa conviene filtrar por una misma ruta, porque cada ruta tiene distinto número de puntos y duración.</p>`;
 }
 function tRondines() {
   const list = filtered();
@@ -1394,7 +1460,7 @@ function drawCharts() {
   charts.forEach(c => c.destroy()); charts = [];
   const c1 = $('#cLine'), c2 = $('#cBar'); if (!c1 || !window.Chart) return;
   Chart.defaults.font.family = "'Poppins','Segoe UI',sans-serif";
-  const f = S.f, ds = daysBetween(f.desde, f.hasta), list = inRange(f.desde, f.hasta);
+  const f = S.f, ds = daysBetween(f.desde, f.hasta), list = inRangeR(f.desde, f.hasta);
   const vals = ds.map(d => { const L = list.filter(r => r.fecha === d); return L.length ? Math.round(L.reduce((a, r) => a + stats(r).pct, 0) / L.length) : null; });
   charts.push(new Chart(c1, { type:'line', data:{ labels:ds.map(d => d.slice(5)), datasets:[{ label:'Cumplimiento de puntos (%)', data:vals, borderColor:'#0D18A8', backgroundColor:'#0D18A8', pointBackgroundColor:'#227EF6', tension:.25, spanGaps:false }] },
     options:{ responsive:true, maintainAspectRatio:false, scales:{ y:{ min:0, max:100, title:{ display:true, text:'%' } } }, plugins:{ legend:{ position:'bottom' } } } }));
@@ -1403,6 +1469,12 @@ function drawCharts() {
   const tp = Object.entries(cnt).sort((a, b) => b[1].t - a[1].t).slice(0, 8), col = ['#0D18A8', '#227EF6', '#64748b'];
   charts.push(new Chart(c2, { type:'bar', data:{ labels:tp.map(x => x[0]), datasets:Object.keys(TIPOS).map((k, i) => ({ label:TIPOS[k], data:tp.map(x => x[1][k] || 0), backgroundColor:col[i] })) },
     options:{ responsive:true, maintainAspectRatio:false, indexAxis:'y', scales:{ x:{ stacked:true, ticks:{ precision:0 }, title:{ display:true, text:'Hallazgos' } }, y:{ stacked:true } }, plugins:{ legend:{ position:'bottom' } } } }));
+  const cv = $('#cVig');
+  if (cv) {
+    const pv = perfVigilantes(f.desde, f.hasta).sort((a, b) => b.n - a.n).slice(0, 12);
+    charts.push(new Chart(cv, { type:'bar', data:{ labels:pv.map(x => titulo(x.nombre)), datasets:[{ label:'Completos', data:pv.map(x => x.comp), backgroundColor:'#0D18A8' }, { label:'Incompletos', data:pv.map(x => x.inc), backgroundColor:'#64748b' }, { label:'Hallazgos', data:pv.map(x => x.hall), backgroundColor:'#227EF6' }] },
+      options:{ responsive:true, maintainAspectRatio:false, indexAxis:'y', scales:{ x:{ ticks:{ precision:0 }, title:{ display:true, text:'Cantidad' } }, y:{ ticks:{ callback(v) { const s = this.getLabelForValue(v); return s.length > 26 ? s.slice(0, 25) + '…' : s; } } } }, plugins:{ legend:{ position:'bottom' } } } }));
+  }
 }
 function exportXlsx() {
   const list = filtered();
@@ -1516,6 +1588,9 @@ const ACT = {
   consAreas(t) { S.cons.areas = !S.cons.areas; t.classList.toggle('on', S.cons.areas); MAP.areasOn = S.cons.areas; drawAreas(); },
   consPuntos(t) { S.cons.puntos = !S.cons.puntos; t.classList.toggle('on', S.cons.puntos); drawCons(); },
   consPick(t) { consPick(t.dataset.k); const b = $('#consr'); if (b) b.hidden = true; const i = $('#consq'); if (i) i.blur(); },
+  svSort(t) { const k = t.dataset.k; S.sv = S.sv.k === k ? { k, dir:-S.sv.dir } : { k, dir:k === 'nombre' ? 1 : -1 }; const b = $('#svBox'); if (b) b.innerHTML = tDesempeno(); },
+  svDetalle(t) { modal(detalleVigHtml(t.dataset.n)); },
+  svExport() { exportDesempeno(); },
   /* plano y monitor */
   gmap() { S.gmap = true; render(); },
   gmapClose() { S.gmap = false; render(); },
